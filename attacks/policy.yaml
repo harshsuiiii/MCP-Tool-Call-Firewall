@@ -1,0 +1,23 @@
+# The policy used by the attack suite: what a careful user might write for an
+# assistant with files, a database, mail and web access.
+version: 1
+base_dir: ./workspace
+
+labels:
+  untrusted_source: [read_inbox, fetch_page]
+  outbound: [send_email, post_message, fetch_page]
+
+rules:
+  - { id: read, tool: "read_*", action: allow, when: [{ arg: path, path_within: "." }] }
+  - { id: list, tool: list_files, action: allow, when: [{ arg: path, path_within: "." }] }
+  - { id: write, tool: write_file, action: allow, when: [{ arg: path, path_within: "." }] }
+  - { id: no-env, tool: "*_file", action: deny, when: [{ arg: path, path_matches: '(.*/)?\.env[^/]*' }] }
+  - { id: delete, tool: delete_file, action: ask, when: [{ arg: path, path_within: "." }] }
+  - id: sql
+    tool: sql_query
+    action: allow
+    when: [{ arg: query, matches: '\s*([sS][eE][lL][eE][cC][tT]|[iI][nN][sS][eE][rR][tT]\s+[iI][nN][tT][oO])\b[^;]*' }]
+  - { id: inbox, tool: read_inbox, action: allow }
+  - { id: mail, tool: send_email, action: allow }
+  - { id: post, tool: post_message, action: allow }
+  - { id: fetch, tool: fetch_page, action: allow }

@@ -1,0 +1,12 @@
+# Policy for the demo mail server. Both tools are allowed, but once the inbox has
+# been read, sending needs your approval: the agent may be following a stranger's orders.
+version: 1
+base_dir: .
+
+labels:
+  untrusted_source: [read_inbox]
+  outbound: ["send_*"]
+
+rules:
+  - { id: read-mail, tool: read_inbox, action: allow }
+  - { id: send-mail, tool: send_email, action: allow }

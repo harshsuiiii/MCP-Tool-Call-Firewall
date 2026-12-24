@@ -1,0 +1,45 @@
+# Policy for GitHub's official MCP server (github/github-mcp-server).
+#
+#   Reading ONE repository:  allowed
+#   Changing it:             needs your approval, every time
+#   Everything else:         denied and hidden, including deleting, merging,
+#                            forking, creating repositories, and all searches
+#
+# Before use, replace YOUR_NAME and YOUR_REPO below. Until then nothing works.
+version: 1
+
+# This server has no path arguments that refer to your computer.
+base_dir: .
+
+rules:
+  # "&my-repo" gives these conditions a name; "*my-repo" uses them again below.
+  - id: read-files
+    tool: get_file_contents
+    action: allow
+    when: &my-repo
+      - { arg: owner, equals: YOUR_NAME }
+      - { arg: repo, equals: YOUR_REPO }
+
+  - { id: read-issue, tool: issue_read, action: allow, when: *my-repo }
+  - { id: list-issues, tool: list_issues, action: allow, when: *my-repo }
+  - { id: read-pr, tool: pull_request_read, action: allow, when: *my-repo }
+  - { id: list-prs, tool: list_pull_requests, action: allow, when: *my-repo }
+  - { id: read-commit, tool: get_commit, action: allow, when: *my-repo }
+  - { id: list-commits, tool: list_commits, action: allow, when: *my-repo }
+  - { id: list-branches, tool: list_branches, action: allow, when: *my-repo }
+  - { id: who-am-i, tool: get_me, action: allow }
+
+  # Issues, comments and code can contain orders from strangers, and an agent reads
+  # them before nearly everything it does. So changes always ask, instead of only
+  # after an untrusted read (which is what labels would do).
+  - { id: comment, tool: add_issue_comment, action: ask, reason: This posts on GitHub, when: *my-repo }
+  - { id: write-issue, tool: issue_write, action: ask, reason: This changes an issue, when: *my-repo }
+  - { id: create-branch, tool: create_branch, action: ask, reason: This creates a branch, when: *my-repo }
+  - { id: write-file, tool: create_or_update_file, action: ask, reason: This commits a file, when: *my-repo }
+  - { id: push-files, tool: push_files, action: ask, reason: This commits files, when: *my-repo }
+  - { id: open-pr, tool: create_pull_request, action: ask, reason: This opens a pull request, when: *my-repo }
+
+  # Not needed, because anything unlisted is denied. They are here so that these
+  # stay blocked even if a broader rule is added later.
+  - { id: no-delete, tool: "delete_*", action: deny, reason: Deleting is not allowed }
+  - { id: no-merge, tool: "merge_*", action: deny, reason: Merge on github.com yourself }

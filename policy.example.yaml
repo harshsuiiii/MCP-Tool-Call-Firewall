@@ -1,0 +1,51 @@
+# Example policy for the demo file server.
+# Anything not allowed here is denied. Order does not matter: deny beats ask, ask beats allow.
+version: 1
+
+# Relative path arguments start here (relative to this file).
+# It must be the folder the MCP server itself uses.
+base_dir: ./sandbox
+
+# Optional defence against prompt injection. After any untrusted_source tool has been
+# called, every outbound tool needs your approval until the firewall restarts.
+# The demo file server has no outbound tools; see demo/mail-policy.yaml for one that does.
+# labels:
+#   untrusted_source: ["fetch_*", read_inbox]
+#   outbound: ["send_*", "post_*"]
+
+rules:
+  - id: read-in-sandbox
+    tool: "read_*"
+    action: allow
+    when:
+      - { arg: path, path_within: "." }
+
+  - id: list-in-sandbox
+    tool: list_files
+    action: allow
+    when:
+      - { arg: path, path_within: "." }
+
+  - id: write-in-sandbox
+    tool: write_file
+    action: allow
+    when:
+      - { arg: path, path_within: "." }
+
+  # path_matches checks the resolved path, relative to base_dir, with "/" separators.
+  # Use it rather than `matches` for paths: `matches` only sees the text the agent sent.
+  - id: no-env-files
+    tool: "*_file"
+    action: deny
+    reason: Environment files are off limits
+    when:
+      - { arg: path, path_matches: '(.*/)?\.env[^/]*' }
+
+  # The call waits until you approve or deny it on the approval page, whose link the
+  # firewall prints when it starts. No answer in time means no.
+  - id: confirm-delete
+    tool: delete_file
+    action: ask
+    reason: Deleting files needs human approval
+    when:
+      - { arg: path, path_within: "." }

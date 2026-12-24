@@ -1,0 +1,6 @@
+node_modules/
+dist/
+sandbox/
+demo-outbox.txt
+*.db
+*.db-*
