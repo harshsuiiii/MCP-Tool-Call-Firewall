@@ -1,5 +1,7 @@
 # MCP Tool-Call Firewall
 
+[![Tests](https://github.com/harshsuiiii/MCP-Tool-Call-Firewall/actions/workflows/test.yml/badge.svg)](https://github.com/harshsuiiii/MCP-Tool-Call-Firewall/actions/workflows/test.yml)
+
 A firewall that sits between an AI agent and an MCP server. It checks every tool
 call against your policy, asks you about risky ones, hides secrets in results,
 and logs every decision.
@@ -329,5 +331,6 @@ npm run attacks          # one to three minutes; rewrites attacks/RESULTS.md
 listed as a known gap is stopped.
 
 - Keep the project out of folders synced by OneDrive or similar. Syncing can slow the tests down until they fail.
-- On Windows, two tests for file symlinks are skipped unless Developer Mode is on.
+- Every push to `main` and every pull request runs the tests on Windows, macOS and Linux, and the attack suite on Linux.
+- On Windows, two tests for file symlinks are skipped unless Developer Mode is on. They run in the automatic tests.
 - Install scripts are turned off in [.npmrc](.npmrc). The SQLite package comes with ready-built binaries.
