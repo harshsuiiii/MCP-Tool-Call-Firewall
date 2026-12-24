@@ -331,6 +331,6 @@ npm run attacks          # one to three minutes; rewrites attacks/RESULTS.md
 listed as a known gap is stopped.
 
 - Keep the project out of folders synced by OneDrive or similar. Syncing can slow the tests down until they fail.
-- Every push to `main` and every pull request runs the tests on Windows, macOS and Linux, and the attack suite on Linux.
+- Every push to `main` and every pull request runs the tests on Windows and Linux, and the attack suite on Linux. macOS is not tested automatically.
 - On Windows, two tests for file symlinks are skipped unless Developer Mode is on. They run in the automatic tests.
 - Install scripts are turned off in [.npmrc](.npmrc). The SQLite package comes with ready-built binaries.
