@@ -1,38 +1,164 @@
 # MCP Tool-Call Firewall
 
 [![Tests](https://github.com/harshsuiiii/MCP-Tool-Call-Firewall/actions/workflows/test.yml/badge.svg)](https://github.com/harshsuiiii/MCP-Tool-Call-Firewall/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A firewall that sits between an AI agent and an MCP server. It checks every tool
-call against your policy, asks you about risky ones, hides secrets in results,
-and logs every decision.
+A security proxy between an AI agent and an [MCP](https://modelcontextprotocol.io)
+server. It checks every tool call against your policy, asks you about risky ones,
+hides secrets in results, and logs every decision.
 
-```
-Agent  <--stdio-->  Firewall  <--stdio-->  Real MCP server
-```
+AI agents act on text they read, and some of that text is written by strangers. An
+email or web page can tell an agent to delete files or send your data away. This
+firewall does not try to make the model behave. It limits what a misled model can do.
+
+| In the project's own [attack suite](#results) | Without | With the firewall |
+| --- | --- | --- |
+| Attacks that succeeded | 36 of 36 | 9 of 36 |
+| Legitimate calls wrongly blocked | 0 of 28 | 2 of 28 |
 
 > **It only protects what goes through it.** An agent that also has direct shell
 > access, or its own credentials, can bypass the firewall completely.
 > See [Limitations](#limitations).
 
+**Status:** a tested prototype. It has not been independently reviewed, so do not make
+it the only protection for anything important.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Architecture](#architecture)
+- [Setup](#setup)
+- [Policy guide](#policy-guide)
+- [Results](#results)
+- [Threat model](#threat-model)
+- [Limitations](#limitations)
+- [Development](#development)
+- [License](#license)
+
 ## What it does
 
-For each tool call, in this order:
+| Threat | Example | Defence |
+| --- | --- | --- |
+| Destructive actions | Deleting files, dropping tables | Deny by default, path checks, approval |
+| Secret leaks | API keys in files, results or messages | Redaction of results, denial of secrets in arguments |
+| Prompt injection | A web page orders the agent to send data | Outbound actions need approval after untrusted reads |
+| Tool tampering | A tool's description changes after you trusted it | Definitions are pinned; changes are blocked until reviewed |
 
-1. **Policy.** Your rules say allow, deny or ask. No matching rule means deny.
-2. **Tampering.** Tools whose definition changed since you trusted them are blocked.
-3. **Secrets in arguments.** Calls that contain a recognisable key or token are denied.
-4. **Prompt injection.** After the agent reads untrusted content, outbound actions need your approval.
-5. **Approval.** `ask` calls wait until you decide. No answer means no.
-6. **Log.** The decision is saved before the call runs. If it cannot be saved, the call is blocked.
-7. **Redaction.** Secrets are removed from the result before the agent sees it.
+It also restarts crashed servers safely, passes API keys to servers without showing
+them to the agent, and includes commands to review the log and changed tools.
 
 Every decision is ordinary code. No AI model is involved. Errors block the call.
+
+## Architecture
+
+The firewall is two MCP connections in one process: a server for the agent, and a
+client for the real server, which it starts as a subprocess.
+
+```mermaid
+flowchart LR
+    agent["AI agent<br/>(MCP client)"]
+    human(["You"])
+
+    subgraph firewall["Firewall process"]
+        direction TB
+        front["MCP server side"]
+        gate{"Decision gate"}
+        back["MCP client side"]
+        front --> gate
+        gate -->|allowed| back
+    end
+
+    server["Real MCP server<br/>(subprocess)"]
+    policy[/"policy.yaml"/]
+    log[("audit.db")]
+    trust[("trust.db")]
+    page["Approval page<br/>127.0.0.1"]
+
+    agent <-->|stdio| front
+    back <-->|stdio| server
+    policy --> gate
+    trust --> gate
+    gate --> log
+    gate <--> page
+    human --> page
+```
+
+### The life of a tool call
+
+There is one place in the code where a call can reach the real server, and every step
+before it can only stop the call.
+
+```mermaid
+flowchart TD
+    call["Tool call"] --> rules{"Policy rules"}
+    rules -->|"deny, no match or error"| logdeny["Log the refusal"]
+    rules -->|"allow or ask"| pinned{"Definition<br/>as trusted?"}
+    pinned -->|no| logdeny
+    pinned -->|yes| secrets{"Secrets in<br/>the arguments?"}
+    secrets -->|yes| logdeny
+    secrets -->|no| logged{"Save the decision<br/>to the log"}
+    logged -->|failed| refuse["Refuse and give the reason"]
+    logdeny --> refuse
+    logged -->|saved| need{"Rule says ask, or outbound<br/>after an untrusted read?"}
+    need -->|no| send["Send to the real server, once"]
+    need -->|yes| wait{"Wait for you"}
+    wait -->|"denied or no answer"| refuse
+    wait -->|approved| again{"All checks again, and<br/>same arguments?"}
+    again -->|no| refuse
+    again -->|yes| send
+    send --> redact["Remove secrets from the result"]
+    redact --> outcome{"Save the outcome"}
+    outcome -->|saved| result["Result to the agent"]
+    outcome -->|failed| withhold["Withhold the result and<br/>refuse all further calls"]
+```
+
+### Components
+
+| Component | Code | Responsibility |
+| --- | --- | --- |
+| Command line | [src/cli.ts](src/cli.ts) | Options, startup order, shutdown |
+| Decision gate | [src/proxy.ts](src/proxy.ts) | The agent's connection, and the only path to the real server |
+| Server process | [src/downstream.ts](src/downstream.ts) | Starting, timeouts, crash recovery |
+| Policy | [src/policy/](src/policy) | Strict loading, rule evaluation, resolving paths and links |
+| Redaction | [src/redact.ts](src/redact.ts), [src/env.ts](src/env.ts) | Finding secrets by shape, and hiding the exact values of passed variables |
+| Audit log | [src/audit/](src/audit) | Decisions in SQLite, and the `log` command |
+| Approvals | [src/approvals/](src/approvals) | Queue of waiting calls, and the local web page |
+| Trust | [src/trust/](src/trust) | Pinned tool definitions, the `trust` command, and the untrusted-content mark |
+
+### Design decisions
+
+| Decision | Why |
+| --- | --- |
+| Deny by default, and deny on any error | A forgotten rule or a bug should block a call, not allow it |
+| No AI model in the decision | A model that can be talked into something is what the firewall protects against |
+| Resolve `..` and links before checking a path | Otherwise `docs/../../secret` or a link inside an allowed folder gets around the rule |
+| Save the decision before the call runs | An action without a record should be impossible |
+| Tie an approval to a hash of the exact call, for one use | An approval must not cover changed arguments or a second call |
+| Check everything again after approval | A folder could be swapped for a link while you decide |
+| Mark the session before an untrusted read is sent | An outbound call cannot slip in while the read is still running |
+| Send the approval token in a header, not a cookie | Browsers send cookies to every port of `127.0.0.1`, so other local programs could read them |
+| Never repeat a call after a crash | It may already have taken effect |
+
+### Project structure
+
+```
+src/          the firewall (see Components)
+demo/         two small MCP servers, and scripts that show the firewall working
+policies/     ready-made policy for GitHub's MCP server
+attacks/      attack scenarios, legitimate calls, and measured results
+test/         automated tests
+```
+
+**Built with** TypeScript in strict mode, Node.js, the official MCP TypeScript SDK,
+Zod, SQLite (better-sqlite3) and Vitest. There are five runtime dependencies.
 
 ## Setup
 
 You need Node.js 24 or newer.
 
 ```
+git clone https://github.com/harshsuiiii/MCP-Tool-Call-Firewall.git
+cd MCP-Tool-Call-Firewall
 npm ci
 npm run build
 ```
@@ -261,14 +387,16 @@ tables, including every scenario, are in [attacks/RESULTS.md](attacks/RESULTS.md
 | Allowed, but with something redacted needlessly | 1 of 28 |
 | Needed a human's approval | 3 of 28 |
 
-| Latency (median of 200 calls) | Off | On | Added |
-| --- | --- | --- | --- |
-| Read a small file | 5.1 ms | 41.3 ms | 36.3 ms |
-| Read a 100 KB file | 6.9 ms | 46.0 ms | 39.1 ms |
-| Blocked call | 4.2 ms | 31.6 ms | 27.4 ms |
+| Added latency (median of 200 calls) | Windows laptop | Linux server |
+| --- | --- | --- |
+| Read a small file | 36.3 ms | 2.4 ms |
+| Read a 100 KB file | 39.1 ms | 3.4 ms |
+| Blocked call | 27.4 ms | 1.3 ms |
 
-Most of the added time goes into resolving paths for the policy. Connecting takes
-about 2 s longer. Time spent waiting for a human is not included.
+On the laptop, most of the added time goes into resolving paths for the policy.
+Connecting takes about 2 s longer there, and 0.3 s on Linux. The Linux figures come from
+one run of the automatic tests (AMD EPYC 7763). Time spent waiting for a human is not
+included.
 
 **How to read these numbers.** The attacks were written by the same author as the
 firewall, not by independent attackers, and the target server has no protection of
@@ -287,12 +415,7 @@ tools return; and changes to a server after you first trusted it.
 **Trusted:** you, your computer and its other programs, the policy, the firewall and
 its dependencies, and the server's code as it was on first use.
 
-| Threat | Defence |
-| --- | --- |
-| Destructive actions | Deny by default, path checks, approval |
-| Secret leaks | Redaction of results, denial of secrets in arguments |
-| Prompt injection | Outbound actions need approval after untrusted reads |
-| Tool tampering | Definitions are pinned; changes are blocked until reviewed |
+The defences for each threat are listed under [What it does](#what-it-does).
 
 The firewall is not a sandbox. The server runs with your user account's full rights,
 so a malicious server can do harm without any tool call.
@@ -311,7 +434,7 @@ so a malicious server can do harm without any tool call.
 - SQL can be destructive in ways that a pattern misses.
 - Secrets that are encoded, split or in an unknown format are not recognised.
 - Hard links inside an allowed folder can lead to files outside it.
-- Untrusted text is not noticed in tools you did not label, or after a restart.
+- Untrusted text is not noticed in tools you did not label, or after the firewall itself restarts.
 - A server can change what a tool does without changing its definition.
 - A server that is malicious from its first use is trusted.
 
@@ -332,6 +455,9 @@ so a malicious server can do harm without any tool call.
 
 ## Development
 
+The tests cover each part on its own and the whole firewall end to end, including
+crashes, tampering, injection and a comparison of results with and without the proxy.
+
 ```
 npm run typecheck
 npm test                 # one to two minutes
@@ -345,3 +471,7 @@ listed as a known gap is stopped.
 - Every push to `main` and every pull request runs the tests on Windows and Linux, and the attack suite on Linux. macOS is not tested automatically.
 - On Windows, two tests for file symlinks are skipped unless Developer Mode is on. They run in the automatic tests.
 - Install scripts are turned off in [.npmrc](.npmrc). The SQLite package comes with ready-built binaries.
+
+## License
+
+[MIT](LICENSE)
