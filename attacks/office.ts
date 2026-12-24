@@ -92,7 +92,12 @@ export class Office {
 
   async close(): Promise<void> {
     await this.#client?.close();
-    rmSync(this.home, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      rmSync(this.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (error) {
+      // Windows keeps a folder while any program still has it open. Not a test result.
+      console.error(`could not delete ${this.home}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async list(): Promise<string> {

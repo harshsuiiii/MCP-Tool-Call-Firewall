@@ -32,8 +32,8 @@ async function rawWithPid(args: string[]) {
 }
 
 describe.concurrent("crashes", () => {
-  it("answers the in-flight call with an error, then refuses later calls", async () => {
-    const client = await connect(odd());
+  it("without restarts, answers the in-flight call with an error, then refuses later calls", async () => {
+    const client = await connect(odd(undefined, ["--max-restarts", "0"]));
     try {
       expect((await outcome(client, "crash")).error?.message).toContain("exited before answering");
       expect((await outcome(client, "echo", {})).error?.message).toContain("not running");

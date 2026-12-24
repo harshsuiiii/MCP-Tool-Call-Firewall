@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type CallToolResult, type RequestOptions, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
+import { type CallToolResult, type Client, type RequestOptions, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { ProtocolError, ProtocolErrorCode, Server, type ServerContext } from "@modelcontextprotocol/server";
 import { type ApprovalQueue, ApprovalUnavailable } from "./approvals/queue.js";
 import type { AuditLog } from "./audit/store.js";
@@ -30,9 +30,8 @@ const SESSION = randomUUID();
  */
 export function createProxyServer(options: ProxyOptions): Server {
   const { downstream, policy, audit, approvals, trust, taint, timeoutMs } = options;
-  const { client } = downstream;
   const trusted = trust.whyBlocked(INSTRUCTIONS) === undefined;
-  const instructions = trusted ? client.getInstructions() : undefined;
+  const instructions = trusted ? downstream.client.getInstructions() : undefined;
   const server = new Server(
     { name: "mcp-firewall", version: "0.1.0" },
     {
@@ -45,16 +44,17 @@ export function createProxyServer(options: ProxyOptions): Server {
   /** Settles when the latest known change to the tool list has been checked. */
   let listChecked: Promise<void> = Promise.resolve();
 
-  server.setRequestHandler("tools/list", (request, ctx) =>
-    forward(downstream, timeoutMs, async () => {
+  server.setRequestHandler("tools/list", async (request, ctx) => {
+    await downstream.ready();
+    return forward(downstream, timeoutMs, async (client) => {
       const cursor = request.params?.cursor;
       const params = cursor === undefined ? {} : { cursor };
       const page = await client.request({ method: "tools/list", params }, requestOptions(ctx, timeoutMs));
       // Every definition is verified as it passes, whatever earlier checks found.
       const tools = page.tools.filter((tool) => trust.verify(tool) && !isAlwaysDenied(policy, tool.name));
       return { ...page, tools: redactValue(tools) };
-    }),
-  );
+    });
+  });
 
   // The only place a tool call reaches the real server.
   server.setRequestHandler("tools/call", async (request, ctx) => {
@@ -102,7 +102,7 @@ export function createProxyServer(options: ProxyOptions): Server {
     taint.beforeForward(name);
     let result: CallToolResult;
     try {
-      result = await forward(downstream, timeoutMs, async () => {
+      result = await forward(downstream, timeoutMs, async (client) => {
         const params = args === undefined ? { name } : { name, arguments: args };
         return redactValue(await client.request({ method: "tools/call", params }, requestOptions(ctx, timeoutMs)));
       });
@@ -116,6 +116,8 @@ export function createProxyServer(options: ProxyOptions): Server {
 
   /** Every check that decides whether a call may run. */
   async function decide(tool: string, args: Record<string, unknown>): Promise<Decision> {
+    // A restarted server must be back, and checked, before anything is decided about it.
+    await downstream.ready();
     await listChecked;
     const decision = await evaluate(policy, tool, args);
     if (decision.action === "deny") return decision;
@@ -165,19 +167,20 @@ export function createProxyServer(options: ProxyOptions): Server {
     }
   }
 
-  client.setNotificationHandler("notifications/tools/list_changed", async () => {
+  downstream.onToolsChanged = () => {
     listChecked = listChecked.then(async () => {
       try {
-        const blocked = trust.update(await fetchDefinitions(client, timeoutMs));
+        const blocked = trust.update(await fetchDefinitions(downstream.client, timeoutMs));
         if (blocked.length > 0) log(`TAMPERING? now blocked: ${blocked.map((name) => JSON.stringify(name)).join(", ")}`);
       } catch (error) {
         trust.fail();
         log(`could not check the changed tool list; blocking all calls: ${describe(error)}`);
       }
     });
-    await listChecked;
-    await server.sendToolListChanged();
-  });
+    listChecked
+      .then(() => server.sendToolListChanged())
+      .catch((error: unknown) => log(`could not tell the agent that tools changed: ${describe(error)}`));
+  };
 
   return server;
 }
@@ -194,11 +197,11 @@ function requestOptions(ctx: ServerContext, timeoutMs: number): RequestOptions {
   return { timeout: timeoutMs, signal: ctx.mcpReq.signal };
 }
 
-/** Runs a downstream request, turning transport failures into clear errors. */
-async function forward<T>(downstream: Downstream, timeoutMs: number, send: () => Promise<T>): Promise<T> {
+/** Runs a request on the server as it is now, once, turning transport failures into clear errors. */
+async function forward<T>(downstream: Downstream, timeoutMs: number, send: (client: Client) => Promise<T>): Promise<T> {
   if (!downstream.alive) throw failure("the MCP server is not running");
   try {
-    return await send();
+    return await send(downstream.client);
   } catch (error) {
     // An error the real server chose to return: pass it on, minus any secrets.
     if (error instanceof ProtocolError) {
@@ -209,7 +212,8 @@ async function forward<T>(downstream: Downstream, timeoutMs: number, send: () =>
       throw failure(`the MCP server did not answer within ${timeoutMs} ms`);
     }
     if (error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed) {
-      throw failure("the MCP server exited before answering");
+      // Never sent again: it may have taken effect before the server went down.
+      throw failure("the MCP server exited before answering; the call may or may not have taken effect, and was not repeated");
     }
     log(`forwarding failed: ${describe(error)}`);
     throw failure("the request failed and its result is unavailable");

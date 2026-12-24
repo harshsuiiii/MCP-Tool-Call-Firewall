@@ -75,6 +75,7 @@ or the agent can still reach it directly. Use one firewall per server.
 | `--trust-file <file>` | Where trusted tool definitions are kept | `~/.mcp-firewall/trust.db` |
 | `--pass-env <NAME>` | Hand this environment variable to the server. Repeatable. | none |
 | `--timeout-ms <n>` | Limit for server startup and for each call | 60000 |
+| `--max-restarts <n>` | Restarts of a crashed server allowed within 10 minutes. 0 for never. | 5 |
 | `--approval-timeout-ms <n>` | How long a call waits for you | 50000 |
 | `--approval-port <n>` | Port of the approval page | any free port |
 
@@ -221,6 +222,16 @@ node dist/src/cli.js trust -- node C:/path/to/server.js C:/path/to/folder
 
 If the server needs an API key, set the variable in your terminal and add `--pass-env` here too.
 
+### When a server crashes
+
+The firewall starts it again, up to 5 times within 10 minutes, waiting longer each
+time. After that, calls are refused until you restart the firewall.
+
+- **The call that was running is never repeated,** because it may already have taken effect. The agent is told so. Check before asking it to try again.
+- **New calls wait** until the server is back, but no longer than `--timeout-ms`.
+- **The server's tools are checked again** before it gets any call. Changed tools stay blocked.
+- **A crash does not clear the session's mark** for having read untrusted content.
+
 ### The log
 
 ```
@@ -317,7 +328,7 @@ so a malicious server can do harm without any tool call.
 
 - Servers that speak only the 2026-07-28 protocol. Agents can use either version.
 - Progress updates during long calls.
-- Restarting a crashed server. Calls are refused until you restart the firewall.
+- Noticing a server that hangs instead of crashing. Its calls time out, but it is not restarted.
 
 ## Development
 

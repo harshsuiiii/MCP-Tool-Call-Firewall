@@ -22,6 +22,7 @@ const USAGE = `Usage: mcp-firewall --policy <file> [options] -- <command> [args.
   --trust-file <file>          where trusted tool definitions are kept (default ${DEFAULT_TRUST_FILE})
   --pass-env <NAME>            hand this variable to the server and hide its value (repeatable)
   --timeout-ms <n>             limit for server startup and for each call (default 60000)
+  --max-restarts <n>           restarts of a crashed server allowed within 10 minutes (default 5, 0 for never)
   --approval-timeout-ms <n>    how long a call waits for a human (default 50000)
   --approval-port <n>          port of the approval page (default: any free port)
 
@@ -49,6 +50,7 @@ function parseCommandLine(argv: string[], needsPolicy: boolean) {
       "trust-file": { type: "string", default: DEFAULT_TRUST_FILE },
       "pass-env": { type: "string", multiple: true, default: [] },
       "timeout-ms": { type: "string", default: "60000" },
+      "max-restarts": { type: "string", default: "5" },
       // Below the 60 s after which many MCP clients give up on a call.
       "approval-timeout-ms": { type: "string", default: "50000" },
       "approval-port": { type: "string", default: "0" },
@@ -66,6 +68,7 @@ function parseCommandLine(argv: string[], needsPolicy: boolean) {
     command,
     args,
     timeoutMs: wholeNumber("timeout-ms", values["timeout-ms"], 1, MAX_TIMEOUT_MS),
+    maxRestarts: wholeNumber("max-restarts", values["max-restarts"], 0, 100),
     approvalTimeoutMs: wholeNumber("approval-timeout-ms", values["approval-timeout-ms"], 1, MAX_TIMEOUT_MS),
     approvalPort: wholeNumber("approval-port", values["approval-port"], 0, 65_535),
   };
@@ -93,6 +96,12 @@ async function checkTools(downstream: Downstream, store: TrustStore, policy: Pol
   const show = (name: string) => (name === INSTRUCTIONS ? "server instructions" : JSON.stringify(name));
   const blocked = trust.update(definitions);
   if (blocked.length > 0) log(`TAMPERING? blocked until you approve them with "mcp-firewall trust": ${blocked.map(show).join(", ")}`);
+
+  // After a crash, the same check decides whether the restarted server may be used.
+  downstream.verify = async (client) => {
+    const changed = trust.update(await fetchDefinitions(client, options.timeoutMs));
+    if (changed.length > 0) log(`TAMPERING? changed during the restart, now blocked: ${changed.map(show).join(", ")}`);
+  };
 
   // A misspelled label would silently protect nothing.
   for (const pattern of [...(policy.labels?.untrusted_source ?? []), ...(policy.labels?.outbound ?? [])]) {
@@ -123,7 +132,7 @@ async function main(): Promise<void> {
 
   if (trusting) {
     try {
-      process.exitCode = (await reviewTrust(options)) ? 0 : 1;
+      process.exitCode = (await reviewTrust({ ...options, maxRestarts: 0 })) ? 0 : 1;
     } catch (error) {
       log(`could not review the server: ${message(error)}`);
       process.exitCode = 1;
